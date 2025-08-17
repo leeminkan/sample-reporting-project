@@ -1,0 +1,84 @@
+name: sample-reporting-project
+services:
+  # 1. The "Production" OLTP Database
+  postgres-db:
+    image: postgres:latest
+    ports:
+      - "5432:5432"
+    environment:
+      - POSTGRES_USER=user
+      - POSTGRES_PASSWORD=password
+      - POSTGRES_DB=app_db
+    volumes:
+      - ./postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U user -d app_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  postgres-airflow-db:
+    image: postgres:latest
+    environment:
+      - POSTGRES_USER=airflow
+      - POSTGRES_PASSWORD=airflow
+      - POSTGRES_DB=airflow
+    volumes:
+      - ./airflow-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U airflow -d airflow"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # This service is responsible for running tasks and parsing DAGs.
+  airflow-scheduler:
+    # ---- MODIFIED ----
+    # Build from our custom Dockerfile instead of using a pre-built image
+    build:
+      context: ./airflow
+      dockerfile: Dockerfile
+    depends_on:
+      postgres-airflow-db:
+        condition: service_healthy
+    volumes:
+      - ./airflow/dags:/opt/airflow/dags
+      - ./data:/opt/airflow/data
+    environment:
+      - AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=postgresql+psycopg2://airflow:airflow@postgres-airflow-db:5432/airflow
+      - AIRFLOW__CORE__EXECUTOR=LocalExecutor
+      - AIRFLOW__CORE__LOAD_EXAMPLES=false
+    command: scheduler
+
+  # The ETL Orchestrator's Web Interface
+  airflow-webserver:
+    # ---- MODIFIED ----
+    # Also build this service from the same Dockerfile
+    build:
+      context: ./airflow
+      dockerfile: Dockerfile
+    depends_on:
+      - airflow-scheduler
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./airflow/dags:/opt/airflow/dags
+    environment:
+      - AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=postgresql+psycopg2://airflow:airflow@postgres-airflow-db:5432/airflow
+      - AIRFLOW__CORE__EXECUTOR=LocalExecutor
+      - AIRFLOW__CORE__LOAD_EXAMPLES=false
+    command: webserver
+
+  # 3. The BI & Reporting Tool
+  metabase:
+    build:
+      context: ./metabase
+      dockerfile: Dockerfile
+    ports:
+      - "3000:3000"
+    environment:
+      MB_PLUGINS_DIR: /app/plugins # Ensure Metabase looks in this directory
+    volumes:
+      - ./data:/app/data # Share the data folder with Metabase
+      - ./metabase/metabase-plugins:/app/plugins
+      - /dev/urandom:/dev/random:ro
